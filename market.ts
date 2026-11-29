@@ -1,63 +1,38 @@
 import { Candle } from "./engine";
 
-const API_BASE = "https://sckt5-dev.suncrypto.in/api";
+export type Coin = { symbol: string; price: number; change24h: number; volume24h: number };
+const API = "https://sckt5-dev.suncrypto.in/api";
+const num = (v: unknown): number => { const n = typeof v === "number" ? v : Number(v); return Number.isFinite(n) ? n : 0; };
 
-export type MarketTicker = {
-  symbol: string;
-  price: number;
-  changePercent: number;
-  high?: number;
-  low?: number;
-  volume?: number;
-};
-
-async function getJson(path: string): Promise<any> {
-  const response = await fetch(`${API_BASE}${path}`);
-  if (!response.ok) throw new Error(`SunCrypto API error: ${response.status}`);
-  return response.json();
-}
-
-function rowsFrom(data: any): any[] {
-  if (Array.isArray(data)) return data;
-  if (Array.isArray(data?.data)) return data.data;
-  if (Array.isArray(data?.result)) return data.result;
-  if (Array.isArray(data?.tickers)) return data.tickers;
+function rows(payload: any): any[] {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.result)) return payload.result;
+  if (Array.isArray(payload?.tickers)) return payload.tickers;
   return [];
 }
 
-export function normalizeTickers(payload: any): MarketTicker[] {
-  return rowsFrom(payload).map((x: any) => ({
-    symbol: String(x.symbol ?? x.s ?? x.contractName ?? ""),
-    price: Number(x.lastPrice ?? x.marketPrice ?? x.c ?? x.last ?? 0),
-    changePercent: Number(x.priceChangePercent ?? x.P ?? x.changePercent ?? 0),
-    high: Number(x.highPrice ?? x.h ?? 0) || undefined,
-    low: Number(x.lowPrice ?? x.l ?? 0) || undefined,
-    volume: Number(x.volume ?? x.v ?? x.baseAssetVolume ?? 0) || undefined
-  })).filter(x => x.symbol && Number.isFinite(x.price) && x.price > 0);
+export async function getMarketCoins(): Promise<Coin[]> {
+  const response = await fetch(`${API}/tickerArr`, { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`SunCrypto ticker API HTTP ${response.status}`);
+  const payload = await response.json();
+  return rows(payload).map((x: any) => ({
+    symbol: String(x.s ?? x.symbol ?? x.market ?? "").replace(/[-_/]?(INR|USDT)$/i, "").toUpperCase(),
+    price: num(x.c ?? x.price ?? x.lastPrice ?? x.marketPrice),
+    change24h: num(x.P ?? x.change24h ?? x.priceChangePercent),
+    volume24h: num(x.q ?? x.v ?? x.quoteVolume ?? x.volume)
+  })).filter((x: Coin) => x.symbol.length > 0 && x.price > 0);
 }
 
-export async function fetchTickers(): Promise<MarketTicker[]> {
-  const paths = ["/tickerArr", "/ticker", "/allContractDetails"];
-  let lastError: unknown;
-  for (const path of paths) {
-    try {
-      const result = normalizeTickers(await getJson(path));
-      if (result.length) return result;
-    } catch (error) { lastError = error; }
-  }
-  throw lastError instanceof Error ? lastError : new Error("SunCrypto ticker data nahi mila");
-}
-
-export async function fetchCandles(symbol: string, interval = "1h", limit = 200): Promise<Candle[]> {
-  // API contract for kline parameters/response must be confirmed with SunCrypto.
-  const params = new URLSearchParams({ symbol, interval, limit: String(limit) });
-  const payload = await getJson(`/kline?${params.toString()}`);
-  const rows = rowsFrom(payload);
-  return rows.map((x: any) => ({
-    open: Number(x.open ?? x.o ?? x[1]),
-    high: Number(x.high ?? x.h ?? x[2]),
-    low: Number(x.low ?? x.l ?? x[3]),
-    close: Number(x.close ?? x.c ?? x[4]),
-    volume: Number(x.volume ?? x.v ?? x[5])
-  })).filter((x: Candle) => [x.open, x.high, x.low, x.close].every(Number.isFinite));
+export async function getCandles(symbol: string, interval = "1h", limit = 200): Promise<Candle[]> {
+  const query = new URLSearchParams({ symbol, interval, limit: String(limit) });
+  const response = await fetch(`${API}/kline?${query.toString()}`, { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`SunCrypto kline API HTTP ${response.status}`);
+  const payload = await response.json();
+  return rows(payload).map((x: any) => Array.isArray(x) ? ({
+    time: num(x[0]), open: num(x[1]), high: num(x[2]), low: num(x[3]), close: num(x[4]), volume: num(x[5])
+  }) : ({
+    time: num(x.time ?? x.timestamp ?? x.t), open: num(x.open ?? x.o), high: num(x.high ?? x.h),
+    low: num(x.low ?? x.l), close: num(x.close ?? x.c), volume: num(x.volume ?? x.v)
+  })).filter((c: Candle) => c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0);
 }

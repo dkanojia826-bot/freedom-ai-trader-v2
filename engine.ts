@@ -1,62 +1,56 @@
-export type Candle = { open: number; high: number; low: number; close: number; volume?: number };
+export type Candle = { time: number; open: number; high: number; low: number; close: number; volume: number };
 export type Signal = {
-  side: "BUY" | "SELL" | "WAIT";
-  score: number;
-  entry: number;
-  stopLoss: number;
-  targets: [number, number, number];
-  rsi: number;
-  ema7: number;
-  ema30: number;
-  ema200: number;
-  reason: string;
+  symbol: string; side: "BUY" | "SELL" | "WAIT"; price: number; entry: number;
+  stop: number; t1: number; t2: number; t3: number; score: number; reason: string[];
 };
 
-function ema(values: number[], period: number): number {
-  if (!values.length) return 0;
-  const k = 2 / (period + 1);
-  let result = values[0];
-  for (let i = 1; i < values.length; i++) result = values[i] * k + result * (1 - k);
+export function ema(values: number[], period: number): number[] {
+  if (!values.length || period < 1) return [];
+  const k = 2 / (period + 1), result = [values[0]];
+  for (let i = 1; i < values.length; i++) result.push(values[i] * k + result[i - 1] * (1 - k));
   return result;
 }
 
-function rsi(values: number[], period = 14): number {
-  if (values.length < period + 1) return 50;
+export function rsi(values: number[], period = 14): number {
+  if (values.length <= period) return 50;
   let gains = 0, losses = 0;
   for (let i = values.length - period; i < values.length; i++) {
-    const change = values[i] - values[i - 1];
-    if (change >= 0) gains += change; else losses -= change;
+    const d = values[i] - values[i - 1];
+    if (d > 0) gains += d; else losses -= d;
   }
-  if (losses === 0) return 100;
-  const rs = gains / losses;
-  return 100 - 100 / (1 + rs);
+  if (losses === 0) return gains === 0 ? 50 : 100;
+  return 100 - 100 / (1 + gains / losses);
 }
 
-export function analyzeCandles(candles: Candle[]): Signal | null {
-  if (!candles || candles.length < 30) return null;
-  const closes = candles.map(c => Number(c.close)).filter(Number.isFinite);
-  if (closes.length < 30) return null;
+export function atr(candles: Candle[], period = 14): number {
+  if (candles.length < 2) return 0;
+  const ranges: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i], p = candles[i - 1];
+    ranges.push(Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close)));
+  }
+  const selected = ranges.slice(-period);
+  return selected.length ? selected.reduce((a, b) => a + b, 0) / selected.length : 0;
+}
 
-  const price = closes[closes.length - 1];
-  const e7 = ema(closes.slice(-Math.min(7, closes.length)), 7);
-  const e30 = ema(closes.slice(-Math.min(30, closes.length)), 30);
-  const e200 = ema(closes, 200);
-  const strength = rsi(closes);
-  const recent = candles.slice(-14);
-  const avgRange = recent.reduce((s, c) => s + Math.max(0, c.high - c.low), 0) / recent.length;
-  const bullish = e7 > e30 && price > e30;
-  const bearish = e7 < e30 && price < e30;
-  const score = Math.max(0, Math.min(100,
-    50 + (bullish ? 20 : bearish ? -20 : 0) + (strength > 50 ? 10 : -10) + (price > e200 ? 10 : -10)
-  ));
-  const side = score >= 65 && strength < 75 ? "BUY" : score <= 35 && strength > 25 ? "SELL" : "WAIT";
-  const risk = Math.max(avgRange * 1.5, price * 0.005);
-  const stopLoss = side === "SELL" ? price + risk : price - risk;
-  const direction = side === "SELL" ? -1 : 1;
-  return {
-    side, score, entry: price, stopLoss,
-    targets: [price + direction * risk, price + direction * risk * 2, price + direction * risk * 3],
-    rsi: strength, ema7: e7, ema30: e30, ema200: e200,
-    reason: side === "WAIT" ? "Trend confirmation abhi clear nahi hai" : "EMA trend aur RSI ke aadhar par indicative setup"
-  };
+export function analyze(symbol: string, candles: Candle[]): Signal {
+  const valid = candles.filter(c => [c.open, c.high, c.low, c.close].every(Number.isFinite));
+  const closes = valid.map(c => c.close);
+  const price = closes.length ? closes[closes.length - 1] : 0;
+  const reason: string[] = [];
+  if (valid.length < 30 || price <= 0) {
+    return { symbol, side: "WAIT", price, entry: price, stop: price, t1: price, t2: price, t3: price, score: 0, reason: ["30 valid candles ka data nahi hai"] };
+  }
+  const e7 = ema(closes, 7).slice(-1)[0], e30 = ema(closes, 30).slice(-1)[0];
+  const e200 = ema(closes, 200).slice(-1)[0], strength = rsi(closes);
+  let score = 0;
+  if (e7 > e30) { score++; reason.push("EMA 7 > EMA 30"); } else { score--; reason.push("EMA 7 < EMA 30"); }
+  if (price > e200) { score++; reason.push("Price > EMA 200"); } else { score--; reason.push("Price < EMA 200"); }
+  if (strength >= 50 && strength <= 68) { score++; reason.push("RSI momentum positive"); }
+  else if (strength < 40 || strength > 75) { score--; reason.push("RSI weak ya overbought"); }
+  const side: Signal["side"] = score >= 2 ? "BUY" : score <= -2 ? "SELL" : "WAIT";
+  const risk = Math.max(atr(valid) * 1.5, price * 0.005), direction = side === "SELL" ? -1 : 1;
+  if (side === "WAIT") reason.push("Confirmation clear nahi hai");
+  return { symbol, side, price, entry: price, stop: side === "SELL" ? price + risk : price - risk,
+    t1: price + direction * risk, t2: price + direction * risk * 2, t3: price + direction * risk * 3, score, reason };
 }
