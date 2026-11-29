@@ -1,4 +1,3 @@
-
 name: Build Freedom AI Trader APK
 
 on:
@@ -30,14 +29,31 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify project files
+      - name: Diagnose project files
+        shell: bash
         run: |
-          test -f package.json
-          test -f app.json
-          test -f App.tsx
-          test -f src/engine.ts
-          test -f src/market.ts
-          test -f src/storage.ts
+          set -e
+          echo "PROJECT ROOT:"
+          pwd
+          echo "ROOT FILES:"
+          ls -la
+          echo "SOURCE FILES:"
+          ls -la src || true
+
+          missing=0
+          for file in package.json app.json App.tsx src/engine.ts src/market.ts src/storage.ts; do
+            if [ -f "$file" ]; then
+              echo "FOUND: $file"
+            else
+              echo "MISSING: $file"
+              missing=1
+            fi
+          done
+
+          if [ "$missing" -ne 0 ]; then
+            echo "ERROR: Required project file missing or in wrong folder."
+            exit 1
+          fi
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -58,3 +74,4 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+          
